@@ -2,6 +2,7 @@ export type TunnelState =
   | "idle"
   | "validating"
   | "connecting"
+  | "awaitingAuthentication"
   | "connected"
   | "reconnecting"
   | "stopping"
@@ -11,6 +12,23 @@ export type TunnelState =
 export type ThemeMode = "system" | "light" | "dark";
 export type AppLanguage = "zhCn" | "en";
 export type LogLevel = "debug" | "info" | "warning" | "error";
+
+export type AuthPromptKind =
+  | "password"
+  | "passphrase"
+  | "verificationCode"
+  | "hostConfirmation"
+  | "unknown";
+
+export interface AuthRequest {
+  id: string;
+  tunnelId: string;
+  tunnelName: string;
+  kind: AuthPromptKind;
+  prompt: string;
+  sequence: number;
+  canRemember: boolean;
+}
 
 export interface SshHost {
   alias: string;

@@ -9,6 +9,7 @@ mod process_lease;
 pub mod reconnect;
 pub mod redaction;
 pub mod ssh_args;
+pub mod ssh_auth;
 pub mod ssh_config;
 mod ssh_diagnostics;
 mod ssh_locator;

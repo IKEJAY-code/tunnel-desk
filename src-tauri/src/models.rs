@@ -63,6 +63,7 @@ pub enum TunnelState {
     Idle,
     Validating,
     Connecting,
+    AwaitingAuthentication,
     Connected,
     Reconnecting,
     Stopping,
@@ -81,9 +82,13 @@ impl TunnelState {
                 | (Validating, Failed)
                 | (Validating, Stopping)
                 | (Connecting, Connected)
+                | (Connecting, AwaitingAuthentication)
                 | (Connecting, Failed)
                 | (Connecting, Reconnecting)
                 | (Connecting, Stopping)
+                | (AwaitingAuthentication, Connecting)
+                | (AwaitingAuthentication, Failed)
+                | (AwaitingAuthentication, Stopping)
                 | (Connected, Reconnecting)
                 | (Connected, Failed)
                 | (Connected, Stopping)
@@ -104,6 +109,7 @@ impl TunnelState {
             self,
             Self::Validating
                 | Self::Connecting
+                | Self::AwaitingAuthentication
                 | Self::Connected
                 | Self::Reconnecting
                 | Self::Stopping

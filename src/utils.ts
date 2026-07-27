@@ -27,6 +27,7 @@ export function isActiveState(state: TunnelState): boolean {
   return [
     "validating",
     "connecting",
+    "awaitingAuthentication",
     "connected",
     "reconnecting",
     "stopping",

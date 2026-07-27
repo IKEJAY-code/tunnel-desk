@@ -14,6 +14,7 @@ describe("tunnel presentation helpers", () => {
     expect(isActiveState("connecting")).toBe(true);
     expect(isActiveState("connected")).toBe(true);
     expect(isActiveState("reconnecting")).toBe(true);
+    expect(isActiveState("awaitingAuthentication")).toBe(true);
     expect(isActiveState("failed")).toBe(false);
     expect(idleRuntime("one").state).toBe("idle");
   });

@@ -39,4 +39,17 @@ mod tests {
         assert!(transition(&mut runtime, TunnelState::Connecting).is_err());
         assert_eq!(runtime.state, TunnelState::Idle);
     }
+
+    #[test]
+    fn authentication_wait_can_resume_connecting_or_stop() {
+        let mut runtime = TunnelRuntime::idle(Uuid::new_v4());
+        transition(&mut runtime, TunnelState::Validating).unwrap();
+        transition(&mut runtime, TunnelState::Connecting).unwrap();
+        transition(&mut runtime, TunnelState::AwaitingAuthentication).unwrap();
+        assert!(runtime.state.is_active());
+        transition(&mut runtime, TunnelState::Connecting).unwrap();
+        transition(&mut runtime, TunnelState::AwaitingAuthentication).unwrap();
+        transition(&mut runtime, TunnelState::Stopping).unwrap();
+        transition(&mut runtime, TunnelState::Stopped).unwrap();
+    }
 }
