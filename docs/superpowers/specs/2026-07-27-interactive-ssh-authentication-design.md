@@ -152,19 +152,26 @@ marked for the current session.
 ### Session-only credential dialogue
 
 A single host-keyed password map is insufficient because two jump stages can
-present identical text such as `Password:` but require different answers.
-Instead, the broker records an ordered dialogue for each tunnel:
+present identical text such as `Password:` but require different answers. The
+AskPass helper therefore reports the PID of its nearest SSH parent process.
+Within one attempt, the broker maps each first-seen SSH parent PID to a stable
+stage ordinal. New PIDs receive the same ordinals in first-prompt order on the
+next attempt; raw PIDs are never used as persistent credential keys.
+
+The broker records an ordered dialogue for each tunnel using both stage and
+prompt signature:
 
 ```text
-prompt signature 1 -> remembered response A
-prompt signature 2 -> remembered response B
+stage 0 + prompt signature -> remembered response A
+stage 1 + prompt signature -> remembered response B
 ```
 
-Each reconnect attempt starts a fresh replay cursor and reuses an entry only
-when the next prompt signature matches. This preserves two different answers
-for two identical-looking stages by their order. If OpenSSH repeats a prompt
-after a replayed answer, that replay entry is treated as rejected, removed from
-the in-memory dialogue, and shown to the user instead of retrying forever.
+Each reconnect attempt starts a fresh stage map and replay cursor and reuses an
+entry only when both the stage ordinal and next prompt signature match. This
+preserves two different answers for two identical-looking stages. If the same
+SSH parent repeats a prompt after a replayed answer, that replay entry is
+treated as rejected, removed from the in-memory dialogue, and shown to the user
+instead of retrying forever.
 
 Responses classified as verification codes, confirmations, or unknown input
 are never added to the replay dialogue. All remembered responses use
