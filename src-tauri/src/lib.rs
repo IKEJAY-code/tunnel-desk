@@ -142,6 +142,9 @@ fn spawn_auto_connect(app: tauri::AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(exit_code) = ssh_auth::try_run_askpass_helper() {
+        std::process::exit(exit_code);
+    }
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             tray::show_main_window(app);
