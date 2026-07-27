@@ -18,6 +18,23 @@ use tauri_plugin_autostart::ManagerExt;
 use tokio::{process::Command, time::timeout};
 use uuid::Uuid;
 
+fn sync_autostart<E>(
+    desired: bool,
+    is_enabled: impl FnOnce() -> Result<bool, E>,
+    enable: impl FnOnce() -> Result<(), E>,
+    disable: impl FnOnce() -> Result<(), E>,
+) -> Result<(), E> {
+    if is_enabled()? == desired {
+        return Ok(());
+    }
+
+    if desired {
+        enable()
+    } else {
+        disable()
+    }
+}
+
 #[tauri::command]
 pub async fn get_app_snapshot(state: State<'_, AppState>) -> AppResult<AppSnapshot> {
     let config = state.config.read().await.clone();
@@ -120,15 +137,18 @@ pub async fn save_settings(
         .logs()
         .set_limits(settings.max_log_file_mb, settings.max_log_files);
     let autostart = state.app.autolaunch();
-    if settings.launch_at_startup {
-        autostart
-            .enable()
-            .map_err(|error| AppError::Platform(format!("autostart_enable_failed:{error}")))?;
+    let autostart_action = if settings.launch_at_startup {
+        "enable"
     } else {
-        autostart
-            .disable()
-            .map_err(|error| AppError::Platform(format!("autostart_disable_failed:{error}")))?;
-    }
+        "disable"
+    };
+    sync_autostart(
+        settings.launch_at_startup,
+        || autostart.is_enabled(),
+        || autostart.enable(),
+        || autostart.disable(),
+    )
+    .map_err(|error| AppError::Platform(format!("autostart_{autostart_action}_failed:{error}")))?;
     if let Some(tray) = state.app.try_state::<crate::tray::TrayState>() {
         tray.set_language(settings.language.clone());
     }
@@ -472,3 +492,27 @@ fn configure_no_window(command: &mut Command) {
 
 #[cfg(not(windows))]
 fn configure_no_window(_command: &mut Command) {}
+
+#[cfg(test)]
+mod tests {
+    use super::sync_autostart;
+    use std::cell::Cell;
+
+    #[test]
+    fn sync_autostart_does_not_disable_an_already_disabled_entry() {
+        let disable_calls = Cell::new(0);
+
+        let result = sync_autostart(
+            false,
+            || Ok::<bool, &'static str>(false),
+            || Ok(()),
+            || {
+                disable_calls.set(disable_calls.get() + 1);
+                Err("missing startup entry")
+            },
+        );
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(disable_calls.get(), 0);
+    }
+}
