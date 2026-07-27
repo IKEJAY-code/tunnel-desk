@@ -2,12 +2,14 @@
 
 Tunnel Desk 是一款面向 Windows 的 SSH Remote Forward 桌面管理器。它实时读取
 `%USERPROFILE%\.ssh\config`，用独立、无终端窗口的 `ssh.exe` 子进程维护多条
-远程端口转发，并提供状态检测、自动重连、端口测试、日志、托盘和中英文界面。
+远程端口转发，并提供交互式 SSH 认证、状态检测、自动重连、端口测试、日志、
+托盘和中英文界面。
 
-> 当前版本：[v0.1.2](https://github.com/IKEJAY-code/tunnel-desk/releases/tag/v0.1.2)
+> 当前版本：[v0.2.0](https://github.com/IKEJAY-code/tunnel-desk/releases/tag/v0.2.0)
 
 ## 下载安装
 
+- [下载 v0.2.0 Windows 安装包（EXE / MSI）](https://github.com/IKEJAY-code/tunnel-desk/releases/tag/v0.2.0)
 - [下载最新版本](https://github.com/IKEJAY-code/tunnel-desk/releases/latest)
 - [查看全部版本](https://github.com/IKEJAY-code/tunnel-desk/releases)
 
@@ -20,6 +22,10 @@ Tunnel Desk 是一款面向 Windows 的 SSH Remote Forward 桌面管理器。它
 - 文件变化后约 2 秒内自动刷新，也可手动刷新
 - 每条隧道独立 PID、标准流、状态机、日志、停止信号和重连计时
 - Windows `CREATE_NO_WINDOW` 静默启动；参数以数组传入，不经过 shell
+- 未配置密钥时可在应用内输入 SSH 密码；加密私钥可输入密钥口令
+- 支持 `ProxyJump` 多阶段认证，跳板机和目标机可依次输入不同密码
+- 支持验证码、自定义键盘交互问题和新主机密钥接受/拒绝
+- 密码与密钥口令可选择仅在本次运行期间记忆，退出后清除且不写入磁盘
 - Windows Job Object 在应用退出或异常终止后清理本应用创建的 SSH 子进程
 - 单实例保护：重复启动只会唤醒已有窗口，不会创建第二套隧道进程
 - 可验证的进程租约：异常退出后仅回收 PID、创建时间和程序路径均匹配的 SSH
@@ -33,10 +39,47 @@ Tunnel Desk 是一款面向 Windows 的 SSH Remote Forward 桌面管理器。它
 
 ## 安全模型
 
-Tunnel Desk 不保存 SSH 密码、密钥口令或私钥内容，不读取私钥文件内容，不修改
-SSH config、系统防火墙或 sshd。认证完全交给现有 OpenSSH、ssh-agent 和用户
-配置。应用不会添加 `StrictHostKeyChecking=no`。远程监听默认是
-`127.0.0.1`；选择 `0.0.0.0`、`::`、`[::]` 或 `*` 时必须确认风险。
+Tunnel Desk 不把 SSH 密码或密钥口令写入磁盘、日志、配置、事件或命令行。
+勾选“在本次运行期间记住”时，只会将可复用的密码或密钥口令保存在进程内存中，
+退出应用后立即清除；验证码、主机确认和未知问题不会记忆。应用不读取私钥文件
+内容，不修改 SSH config、系统防火墙或 sshd。
+
+认证仍由 Windows OpenSSH 执行。应用通过当前用户专属的 Windows 命名管道转发
+AskPass 问题，并为每次 SSH 尝试使用随机管道名和能力令牌。应用不会添加
+`StrictHostKeyChecking=no`；新主机必须由用户明确接受，主机密钥发生变化时
+不会自动放行。远程监听默认是 `127.0.0.1`；选择 `0.0.0.0`、`::`、`[::]`
+或 `*` 时必须确认风险。
+
+## SSH 认证流程
+
+```mermaid
+flowchart TD
+    Start["连接隧道"] --> SSH["Windows OpenSSH 启动"]
+    SSH --> Existing{"密钥 / ssh-agent<br/>可以直接认证？"}
+    Existing -->|是| Forward["确认 Remote Forward"]
+    Existing -->|否| AskPass["AskPass 帮助进程收到认证问题"]
+    AskPass --> Pipe["当前用户专属命名管道<br/>校验会话 ID 与随机能力令牌"]
+    Pipe --> Stage["按 SSH 父进程识别阶段<br/>跳板机 / 目标机"]
+    Stage --> Cached{"本次运行内存中<br/>有匹配答案？"}
+    Cached -->|是| SSH
+    Cached -->|否| Waiting["隧道状态：等待认证"]
+    Waiting --> UI{"应用内认证弹窗"}
+    UI -->|密码 / 密钥口令| Remember{"是否仅本次运行记住？"}
+    Remember -->|是| Memory["零化内存容器"]
+    Remember -->|否| Reply["一次性回答"]
+    Memory --> Reply
+    UI -->|验证码 / 自定义问题| Reply
+    UI -->|接受新主机密钥| Reply
+    UI -->|拒绝或取消| Stop["停止本次连接，不自动重试"]
+    Reply --> SSH
+    SSH --> More{"ProxyJump 还有下一阶段？"}
+    More -->|是| AskPass
+    More -->|否| Forward
+    Forward --> Connected["隧道已连接"]
+```
+
+自动连接或静默启动遇到认证问题时，隧道会保持“等待认证”，确认超时暂停计算。
+打开主窗口后即可继续输入；停止隧道会同时取消所有等待中的认证帮助进程。
 
 ## 技术栈
 
@@ -90,7 +133,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Windows 环境变量与绝对路径识别、中文 Include 路径
 - 端口范围与远程端点冲突
 - SSH 参数数组与用户 ServerAlive 配置尊重
-- 八状态状态机与进程退出后的状态决策
+- 九状态状态机、等待认证暂停超时与进程退出后的状态决策
+- 密码、密钥口令、验证码、主机确认和多阶段凭据重放
+- 当前用户专属命名管道、能力令牌、消息长度限制和取消隔离
 - `2, 5, 10, 20, 30` 秒自动重连退避
 - 配置 JSON 序列化、反序列化与未来版本拒绝
 - 日志脱敏和 SSH stderr 错误分类
@@ -121,9 +166,11 @@ NSIS 使用当前用户安装模式，不需要管理员权限。`.github/workfl
 2. 启动 Tunnel Desk，在“SSH Hosts”页确认目标已解析。
 3. 新建隧道，选择 Host，填写本地服务端口与远程监听端口。
 4. 先测试本地端口。即使当前没有服务监听，也可明确确认后保存。
-5. 点击“连接”。状态只有在 OpenSSH 确认 remote forward 成功后才会变绿。
-6. 在更多菜单中测试远程监听端口或查看该隧道的实时日志。
-7. 关闭主窗口后应用默认驻留托盘；从托盘选择“退出软件”才会停止全部隧道。
+5. 点击“连接”。如果密钥或 ssh-agent 无法直接认证，按弹窗输入密码、密钥
+   口令或验证码；使用跳板机时可能会依次出现多个认证请求。
+6. 状态只有在 OpenSSH 确认 remote forward 成功后才会变绿。
+7. 在更多菜单中测试远程监听端口或查看该隧道的实时日志。
+8. 关闭主窗口后应用默认驻留托盘；从托盘选择“退出软件”才会停止全部隧道。
 
 ## 手动验收流程
 
@@ -153,6 +200,10 @@ python -m http.server 7897 --bind 127.0.0.1
 7. 创建相同 Host、相同远程地址和端口的第二条配置，应被拒绝。
 8. 设置远程地址为 `0.0.0.0`，必须出现公网暴露风险确认。
 9. 关闭窗口，确认托盘仍在且隧道继续；从托盘退出，确认对应 PID 已结束。
+10. 使用未配置密钥的 Host，确认应用内可输入密码并成功连接。
+11. 使用带口令的私钥，确认弹窗显示密钥口令类型且输入被遮罩。
+12. 使用 `ProxyJump`，确认跳板机与目标机的密码请求按顺序出现且可分别回答。
+13. 勾选本次运行记忆后重连，确认可自动重放；退出并重启应用后必须再次输入。
 
 更完整的异常退出验收步骤见
 [docs/windows-crash-recovery-test.md](docs/windows-crash-recovery-test.md)。
@@ -178,7 +229,8 @@ Tunnel Desk 为每个由本软件启动的 SSH 进程保存一份最小化运行
 默认配置位于 `%APPDATA%\Tunnel Desk\config.json`，日志位于同目录的 `logs`。
 活动 SSH 的最小化租约位于 `runtime\leases`；其中只包含隧道 ID、PID、进程
 创建时间、程序路径、参数哈希和脱敏后的转发端点，不包含密码、私钥内容或完整
-SSH 命令。日志导出默认写入当前用户的“下载”目录。
+SSH 命令。选择本次运行记忆的凭据只存在于进程内存，不进入该目录。日志导出
+默认写入当前用户的“下载”目录。
 
 ## 项目结构
 
