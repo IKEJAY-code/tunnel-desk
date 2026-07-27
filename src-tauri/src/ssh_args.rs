@@ -17,7 +17,7 @@ pub fn build_tunnel_args(tunnel: &TunnelConfig, host: &SshHost) -> Vec<String> {
         "-o".into(),
         "ExitOnForwardFailure=yes".into(),
         "-o".into(),
-        "BatchMode=yes".into(),
+        "BatchMode=no".into(),
     ];
 
     if host.server_alive_interval.is_none() {
@@ -90,6 +90,8 @@ mod tests {
             ]
         }));
         assert_eq!(args.last().map(String::as_str), Some("5000"));
+        assert!(args.windows(2).any(|pair| pair == ["-o", "BatchMode=no"]));
+        assert!(!args.iter().any(|arg| arg == "BatchMode=yes"));
     }
 
     #[test]

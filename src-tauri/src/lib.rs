@@ -87,13 +87,14 @@ fn initialize_state(app: &tauri::AppHandle) -> AppResult<AppState> {
             });
         }
     }
+    let auth = AuthBroker::new();
     Ok(AppState {
         store,
         config: RwLock::new(config),
         hosts: RwLock::new(parsed.hosts),
         ssh_config_path: default_config_path(),
-        manager: TunnelManager::new(log_store, lease_store),
-        auth: AuthBroker::new(),
+        manager: TunnelManager::new(log_store, lease_store, auth.clone()),
+        auth,
         blocked_tunnels: RwLock::new(blocked_tunnels),
         quitting: AtomicBool::new(false),
         app: app.clone(),

@@ -71,6 +71,7 @@ pub(crate) struct AuthAttempt {
     activity: watch::Receiver<AuthActivity>,
 }
 
+#[cfg(test)]
 pub(crate) struct InjectedPrompt {
     pub public: AuthRequest,
     pub response: oneshot::Receiver<AskpassResponse>,
@@ -250,26 +251,18 @@ impl AuthBroker {
     }
 
     pub(crate) async fn cancel_request(&self, request_id: Uuid) -> AppResult<()> {
-        let (pending, activity, still_waiting) = {
+        let (pending, activity) = {
             let mut runtime = self.runtime();
             let pending = remove_pending(&mut runtime, request_id)?;
             let activity = runtime
                 .attempts
                 .get(&pending.session_id)
                 .map(|attempt| attempt.activity.clone());
-            let still_waiting = runtime
-                .pending
-                .values()
-                .any(|other| other.session_id == pending.session_id);
-            (pending, activity, still_waiting)
+            (pending, activity)
         };
         let _ = pending.responder.send(AskpassResponse::Cancel);
         if let Some(activity) = activity {
-            let _ = activity.send(if still_waiting {
-                AuthActivity::Waiting
-            } else {
-                AuthActivity::Cancelled
-            });
+            let _ = activity.send(AuthActivity::Cancelled);
         }
         let _ = self.inner.events.send(AuthEvent::Resolved(request_id));
         Ok(())
@@ -299,7 +292,8 @@ impl AuthBroker {
             let response = match read_request_async(&mut server).await {
                 Ok(request) => match self.prepare_helper_request(request) {
                     Ok(PreparedPrompt::Immediate(response)) => response,
-                    Ok(PreparedPrompt::Pending { response, .. }) => {
+                    Ok(PreparedPrompt::Pending { public, response }) => {
+                        let _request_id = public.id;
                         response.await.unwrap_or(AskpassResponse::Cancel)
                     }
                     Err(_) => AskpassResponse::Cancel,
@@ -512,6 +506,13 @@ impl AuthAttempt {
     #[cfg(test)]
     fn session_id(&self) -> Uuid {
         self.session_id
+    }
+}
+
+impl Drop for AuthAttempt {
+    fn drop(&mut self) {
+        self.broker
+            .finish_session_with_activity(self.session_id, AuthActivity::Idle);
     }
 }
 

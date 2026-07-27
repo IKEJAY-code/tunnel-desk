@@ -12,6 +12,7 @@ use crate::{
     reconnect::reconnect_schedule,
     redaction::redact_log,
     ssh_args::{build_tunnel_args, redacted_args},
+    ssh_auth::{AuthActivity, AuthBroker, PausedDeadline},
     ssh_diagnostics::{classify_ssh_error, is_forward_success},
     state_machine::transition,
 };
@@ -32,21 +33,61 @@ pub struct TunnelManager {
     controls: Arc<Mutex<HashMap<Uuid, watch::Sender<bool>>>>,
     logs: Arc<LogStore>,
     leases: ProcessLeaseStore,
+    auth: AuthBroker,
 }
 
 struct AttemptResult {
     manually_stopped: bool,
+    retryable: bool,
     error_code: String,
     error_detail: String,
 }
 
+impl AttemptResult {
+    fn retryable(error_code: impl Into<String>, error_detail: impl Into<String>) -> Self {
+        Self {
+            manually_stopped: false,
+            retryable: true,
+            error_code: error_code.into(),
+            error_detail: error_detail.into(),
+        }
+    }
+
+    fn terminal(error_code: impl Into<String>, error_detail: impl Into<String>) -> Self {
+        Self {
+            manually_stopped: false,
+            retryable: false,
+            error_code: error_code.into(),
+            error_detail: error_detail.into(),
+        }
+    }
+
+    fn manually_stopped() -> Self {
+        Self {
+            manually_stopped: true,
+            retryable: false,
+            error_code: "manual_stop".into(),
+            error_detail: "manual_stop".into(),
+        }
+    }
+
+    fn auth_cancelled() -> Self {
+        Self::terminal("auth_cancelled", "SSH authentication was cancelled")
+    }
+}
+
 impl TunnelManager {
-    pub fn new(log_store: LogStore, lease_store: ProcessLeaseStore) -> Self {
+    pub(crate) fn new(
+        log_store: LogStore,
+        lease_store: ProcessLeaseStore,
+        auth: AuthBroker,
+    ) -> Self {
         Self {
             runtimes: Arc::new(RwLock::new(HashMap::new())),
             controls: Arc::new(Mutex::new(HashMap::new())),
             logs: Arc::new(log_store),
             leases: lease_store,
+            auth,
         }
     }
 
@@ -100,11 +141,7 @@ impl TunnelManager {
             if current.state == TunnelState::Stopped {
                 transition(&mut current, TunnelState::Idle)?;
             }
-            if current.state == TunnelState::Failed {
-                transition(&mut current, TunnelState::Validating)?;
-            } else {
-                transition(&mut current, TunnelState::Validating)?;
-            }
+            transition(&mut current, TunnelState::Validating)?;
             current.started_at = Some(Utc::now());
             current.connected_at = None;
             current.stopped_at = None;
@@ -189,6 +226,7 @@ impl TunnelManager {
         sender
             .send(true)
             .map_err(|_| AppError::Process("stop_channel_closed".into()))?;
+        self.auth.cancel_tunnel(tunnel_id).await;
         self.log(
             app,
             tunnel_id,
@@ -203,9 +241,16 @@ impl TunnelManager {
     }
 
     pub async fn stop_all(&self, app: &AppHandle) {
-        let senders: Vec<_> = self.controls.lock().await.values().cloned().collect();
-        for sender in senders {
+        let controls: Vec<_> = self
+            .controls
+            .lock()
+            .await
+            .iter()
+            .map(|(tunnel_id, sender)| (*tunnel_id, sender.clone()))
+            .collect();
+        for (tunnel_id, sender) in controls {
             let _ = sender.send(true);
+            self.auth.cancel_tunnel(tunnel_id).await;
         }
         let entries: Vec<_> = self.runtimes.read().await.values().cloned().collect();
         for runtime in entries {
@@ -306,7 +351,7 @@ impl TunnelManager {
                 result.error_detail.clone(),
             )
             .await;
-            if !tunnel.auto_reconnect {
+            if !result.retryable || !tunnel.auto_reconnect {
                 break;
             }
             attempt = attempt.saturating_add(1);
@@ -372,22 +417,36 @@ impl TunnelManager {
                     Some(code),
                 );
                 if report.blocks_start {
-                    return AttemptResult {
-                        manually_stopped: false,
-                        error_code: "orphan_cleanup_failed".into(),
-                        error_detail: "preflight_process_recovery_blocked".into(),
-                    };
+                    return AttemptResult::retryable(
+                        "orphan_cleanup_failed",
+                        "preflight_process_recovery_blocked",
+                    );
                 }
             }
             Ok(None) => {}
             Err(error) => {
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "process_lease_failed".into(),
-                    error_detail: error.to_string(),
-                };
+                return AttemptResult::retryable("process_lease_failed", error.to_string());
             }
         }
+        let auth_attempt = match self.auth.begin_attempt(tunnel.id, tunnel.name.clone()) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                return AttemptResult::terminal(
+                    "ssh_auth_unavailable",
+                    redact_log(&error.to_string()),
+                );
+            }
+        };
+        let command_environment = match auth_attempt.command_environment() {
+            Ok(environment) => environment,
+            Err(error) => {
+                return AttemptResult::terminal(
+                    "ssh_auth_unavailable",
+                    redact_log(&error.to_string()),
+                );
+            }
+        };
+        let mut auth_activity = auth_attempt.subscribe_activity();
         self.log(
             app,
             tunnel.id,
@@ -397,6 +456,9 @@ impl TunnelManager {
             None,
         );
         let mut command = Command::new(ssh_path);
+        for (key, value) in command_environment {
+            command.env(key, value);
+        }
         command
             .args(&args)
             .stdin(Stdio::null())
@@ -408,31 +470,19 @@ impl TunnelManager {
         let mut child = match command.spawn() {
             Ok(child) => child,
             Err(error) => {
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "ssh_spawn_failed".into(),
-                    error_detail: redact_log(&error.to_string()),
-                }
+                return AttemptResult::retryable("ssh_spawn_failed", redact_log(&error.to_string()))
             }
         };
         let Some(pid) = child.id() else {
             let _ = child.start_kill();
-            return AttemptResult {
-                manually_stopped: false,
-                error_code: "process_lease_failed".into(),
-                error_detail: "ssh_process_id_unavailable".into(),
-            };
+            return AttemptResult::retryable("process_lease_failed", "ssh_process_id_unavailable");
         };
         let _job_guard = match JobGuard::assign_process(pid) {
             Ok(job) => job,
             Err(error) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "job_object_failed".into(),
-                    error_detail: error.to_string(),
-                };
+                return AttemptResult::retryable("job_object_failed", error.to_string());
             }
         };
         let identity = match SystemProcessInspector.inspect(pid) {
@@ -440,29 +490,23 @@ impl TunnelManager {
             Ok(ProcessLookup::Missing) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "process_lease_failed".into(),
-                    error_detail: "spawned_ssh_process_missing".into(),
-                };
+                return AttemptResult::retryable(
+                    "process_lease_failed",
+                    "spawned_ssh_process_missing",
+                );
             }
             Ok(ProcessLookup::AccessDenied) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "process_lease_failed".into(),
-                    error_detail: "spawned_ssh_identity_access_denied".into(),
-                };
+                return AttemptResult::retryable(
+                    "process_lease_failed",
+                    "spawned_ssh_identity_access_denied",
+                );
             }
             Err(error) => {
                 let _ = child.start_kill();
                 let _ = child.wait().await;
-                return AttemptResult {
-                    manually_stopped: false,
-                    error_code: "process_lease_failed".into(),
-                    error_detail: error.to_string(),
-                };
+                return AttemptResult::retryable("process_lease_failed", error.to_string());
             }
         };
         let launched_path =
@@ -470,11 +514,10 @@ impl TunnelManager {
         if !executable_path_matches(&identity.executable_path, &launched_path) {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            return AttemptResult {
-                manually_stopped: false,
-                error_code: "process_lease_failed".into(),
-                error_detail: "spawned_ssh_executable_mismatch".into(),
-            };
+            return AttemptResult::retryable(
+                "process_lease_failed",
+                "spawned_ssh_executable_mismatch",
+            );
         }
         let lease = ProcessLease {
             schema_version: PROCESS_LEASE_SCHEMA_VERSION,
@@ -490,11 +533,7 @@ impl TunnelManager {
         if let Err(error) = self.leases.write(&lease) {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            return AttemptResult {
-                manually_stopped: false,
-                error_code: "process_lease_failed".into(),
-                error_detail: error.to_string(),
-            };
+            return AttemptResult::retryable("process_lease_failed", error.to_string());
         }
         let _lease_guard = ProcessLeaseGuard::new(self.leases.clone(), tunnel.id);
         {
@@ -511,21 +550,56 @@ impl TunnelManager {
             spawn_line_reader(stderr, false, line_tx);
         }
 
-        let confirmation_deadline = Instant::now() + Duration::from_secs(15);
+        let mut confirmation_deadline = PausedDeadline::new(Duration::from_secs(15));
         let mut last_error_code: Option<String> = None;
         let mut last_error_detail: Option<String> = None;
         let mut connected = false;
+        let mut auth_active = true;
 
         loop {
             tokio::select! {
                 changed = stop_rx.changed() => {
                     if changed.is_err() || *stop_rx.borrow() {
+                        auth_attempt.cancel().await;
                         stop_child(&mut child).await;
-                        return AttemptResult {
-                            manually_stopped: true,
-                            error_code: "manual_stop".into(),
-                            error_detail: "manual_stop".into(),
-                        };
+                        return AttemptResult::manually_stopped();
+                    }
+                }
+                changed = auth_activity.changed(), if auth_active => {
+                    if changed.is_err() {
+                        auth_active = false;
+                        continue;
+                    }
+                    let activity = *auth_activity.borrow_and_update();
+                    match activity {
+                        AuthActivity::Waiting => {
+                            confirmation_deadline.pause();
+                            let mut current = runtime.write().await;
+                            if current.state == TunnelState::Connecting {
+                                let _ = transition(&mut current, TunnelState::AwaitingAuthentication);
+                            }
+                            drop(current);
+                            self.emit_runtime(app, runtime).await;
+                        }
+                        AuthActivity::Cancelled => {
+                            if *stop_rx.borrow() {
+                                auth_attempt.cancel().await;
+                                stop_child(&mut child).await;
+                                return AttemptResult::manually_stopped();
+                            }
+                            auth_attempt.cancel().await;
+                            stop_child(&mut child).await;
+                            return AttemptResult::auth_cancelled();
+                        }
+                        AuthActivity::Answered | AuthActivity::Idle => {
+                            confirmation_deadline.resume();
+                            let mut current = runtime.write().await;
+                            if current.state == TunnelState::AwaitingAuthentication {
+                                let _ = transition(&mut current, TunnelState::Connecting);
+                            }
+                            drop(current);
+                            self.emit_runtime(app, runtime).await;
+                        }
                     }
                 }
                 line = line_rx.recv() => {
@@ -543,6 +617,8 @@ impl TunnelManager {
                         );
                         if is_forward_success(&clean) && !connected {
                             connected = true;
+                            auth_attempt.finish().await;
+                            auth_active = false;
                             {
                                 let mut current = runtime.write().await;
                                 if transition(&mut current, TunnelState::Connected).is_err() {
@@ -569,7 +645,7 @@ impl TunnelManager {
                             let mut current = runtime.write().await;
                             current.last_error_code = Some(code);
                             current.last_error_detail = Some(clean);
-                            if current.state != TunnelState::Failed {
+                            if current.state == TunnelState::Connected {
                                 let _ = transition(&mut current, TunnelState::Failed);
                             }
                             drop(current);
@@ -586,21 +662,29 @@ impl TunnelManager {
                         let mut current = runtime.write().await;
                         current.pid = None;
                     }
-                    return AttemptResult {
-                        manually_stopped: false,
-                        error_code: last_error_code.unwrap_or_else(|| {
+                    if *auth_activity.borrow() == AuthActivity::Cancelled {
+                        return AttemptResult::auth_cancelled();
+                    }
+                    auth_attempt.finish().await;
+                    return AttemptResult::retryable(
+                        last_error_code.unwrap_or_else(|| {
                             if connected { "connection_lost".into() } else { "ssh_process_exited".into() }
                         }),
-                        error_detail: last_error_detail.unwrap_or(detail),
-                    };
+                        last_error_detail.unwrap_or(detail),
+                    );
                 }
-                _ = tokio::time::sleep_until(confirmation_deadline), if !connected => {
+                _ = confirmation_deadline.sleep(), if !connected && !confirmation_deadline.is_paused() => {
+                    if *auth_activity.borrow() == AuthActivity::Cancelled {
+                        auth_attempt.cancel().await;
+                        stop_child(&mut child).await;
+                        return AttemptResult::auth_cancelled();
+                    }
+                    auth_attempt.finish().await;
                     stop_child(&mut child).await;
-                    return AttemptResult {
-                        manually_stopped: false,
-                        error_code: last_error_code.unwrap_or_else(|| "forward_confirmation_timeout".into()),
-                        error_detail: last_error_detail.unwrap_or_else(|| "remote_forward_confirmation_not_received".into()),
-                    };
+                    return AttemptResult::retryable(
+                        last_error_code.unwrap_or_else(|| "forward_confirmation_timeout".into()),
+                        last_error_detail.unwrap_or_else(|| "remote_forward_confirmation_not_received".into()),
+                    );
                 }
             }
         }
@@ -616,10 +700,10 @@ impl TunnelManager {
         {
             let mut current = runtime.write().await;
             current.pid = None;
-            if current.state != TunnelState::Failed {
-                if transition(&mut current, TunnelState::Failed).is_err() {
-                    current.state = TunnelState::Failed;
-                }
+            if current.state != TunnelState::Failed
+                && transition(&mut current, TunnelState::Failed).is_err()
+            {
+                current.state = TunnelState::Failed;
             }
             current.last_error_code = Some(error_code.clone());
             current.last_error_detail = Some(redact_log(&detail));
@@ -742,10 +826,8 @@ async fn stop_child(child: &mut Child) {
             return;
         }
     }
-    if child.start_kill().is_ok() {
-        if timeout(Duration::from_secs(3), child.wait()).await.is_ok() {
-            return;
-        }
+    if child.start_kill().is_ok() && timeout(Duration::from_secs(3), child.wait()).await.is_ok() {
+        return;
     }
     let _ = child.kill().await;
     let _ = timeout(Duration::from_secs(2), child.wait()).await;
@@ -792,5 +874,18 @@ mod tests {
             state_after_process_exit(TunnelState::Connected, true, true),
             TunnelState::Stopped
         );
+    }
+
+    #[test]
+    fn cancelled_authentication_is_not_retried() {
+        let result = AttemptResult::auth_cancelled();
+        assert!(!result.retryable);
+        assert_eq!(result.error_code, "auth_cancelled");
+    }
+
+    #[test]
+    fn connection_loss_remains_retryable() {
+        let result = AttemptResult::retryable("connection_lost", "SSH exited");
+        assert!(result.retryable);
     }
 }
