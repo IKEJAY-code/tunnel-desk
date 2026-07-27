@@ -24,6 +24,7 @@ use crate::{
     log_store::LogStore,
     models::{AppConfig, LogEntry, LogLevel, SshHost},
     process_lease::{ProcessLeaseStore, RecoveryOutcome, SystemProcessInspector},
+    ssh_auth::{AuthBroker, AuthEvent},
     ssh_config::{default_config_path, parse_ssh_config},
     tunnel_manager::TunnelManager,
 };
@@ -43,6 +44,7 @@ pub struct AppState {
     hosts: RwLock<Vec<SshHost>>,
     ssh_config_path: PathBuf,
     manager: TunnelManager,
+    auth: AuthBroker,
     blocked_tunnels: RwLock<HashSet<uuid::Uuid>>,
     quitting: AtomicBool,
     app: tauri::AppHandle,
@@ -91,6 +93,7 @@ fn initialize_state(app: &tauri::AppHandle) -> AppResult<AppState> {
         hosts: RwLock::new(parsed.hosts),
         ssh_config_path: default_config_path(),
         manager: TunnelManager::new(log_store, lease_store),
+        auth: AuthBroker::new(),
         blocked_tunnels: RwLock::new(blocked_tunnels),
         quitting: AtomicBool::new(false),
         app: app.clone(),
@@ -115,6 +118,24 @@ fn spawn_config_watcher(app: tauri::AppHandle) {
                 }
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
+        }
+    });
+}
+
+fn spawn_auth_event_bridge(app: tauri::AppHandle) {
+    let mut events = app.state::<AppState>().auth.subscribe_events();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(AuthEvent::Requested(request)) => {
+                    let _ = app.emit("ssh-auth://requested", request);
+                }
+                Ok(AuthEvent::Resolved(request_id)) => {
+                    let _ = app.emit("ssh-auth://resolved", request_id);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
         }
     });
 }
@@ -169,6 +190,7 @@ pub fn run() {
             });
             tray::build_tray(app, language)?;
             app.manage(state);
+            spawn_auth_event_bridge(app.handle().clone());
             spawn_config_watcher(app.handle().clone());
             spawn_auto_connect(app.handle().clone());
             let silent = std::env::args().any(|argument| argument == "--silent");
@@ -211,6 +233,9 @@ pub fn run() {
             commands::get_tunnel_logs,
             commands::clear_tunnel_logs,
             commands::export_tunnel_logs,
+            commands::get_pending_ssh_auth_requests,
+            commands::respond_ssh_auth,
+            commands::cancel_ssh_auth,
             commands::quit_app
         ]);
 

@@ -6,6 +6,7 @@ use crate::{
     },
     port_check::test_tcp,
     redaction::redact_log,
+    ssh_auth::AuthRequest,
     ssh_config::parse_ssh_config,
     ssh_locator::locate_ssh,
     validation::validate_tunnel,
@@ -461,6 +462,31 @@ pub async fn export_tunnel_logs(state: State<'_, AppState>, tunnel_id: Uuid) -> 
         .map(|item| item.name.clone())
         .ok_or_else(|| AppError::TunnelNotFound(tunnel_id.to_string()))?;
     state.manager.logs().export(tunnel_id, &name)
+}
+
+#[tauri::command]
+pub async fn get_pending_ssh_auth_requests(
+    state: State<'_, AppState>,
+) -> AppResult<Vec<AuthRequest>> {
+    Ok(state.auth.pending_requests().await)
+}
+
+#[tauri::command]
+pub async fn respond_ssh_auth(
+    state: State<'_, AppState>,
+    request_id: Uuid,
+    response: String,
+    remember_for_session: bool,
+) -> AppResult<()> {
+    state
+        .auth
+        .respond(request_id, response, remember_for_session)
+        .await
+}
+
+#[tauri::command]
+pub async fn cancel_ssh_auth(state: State<'_, AppState>, request_id: Uuid) -> AppResult<()> {
+    state.auth.cancel_request(request_id).await
 }
 
 #[tauri::command]

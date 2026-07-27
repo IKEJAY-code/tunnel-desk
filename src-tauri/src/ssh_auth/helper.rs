@@ -1,12 +1,14 @@
-use super::{protocol::AskpassRequest, windows_pipe, AskpassResponse};
+use super::{
+    protocol::{AskpassRequest, AskpassResponse},
+    windows_pipe,
+};
 use std::io::{self, Write};
 use uuid::Uuid;
 
-pub(crate) const ENV_HELPER_MODE: &str = "TUNNEL_DESK_ASKPASS";
-pub(crate) const ENV_PIPE_NAME: &str = "TUNNEL_DESK_ASKPASS_PIPE";
-pub(crate) const ENV_SESSION_ID: &str = "TUNNEL_DESK_ASKPASS_SESSION";
-pub(crate) const ENV_CAPABILITY_TOKEN: &str = "TUNNEL_DESK_ASKPASS_TOKEN";
-pub(crate) const ENV_TUNNEL_ID: &str = "TUNNEL_DESK_ASKPASS_TUNNEL";
+pub(crate) const ENV_PIPE_NAME: &str = "TUNNEL_DESK_AUTH_PIPE";
+pub(crate) const ENV_SESSION_ID: &str = "TUNNEL_DESK_AUTH_SESSION";
+pub(crate) const ENV_CAPABILITY_TOKEN: &str = "TUNNEL_DESK_AUTH_TOKEN";
+pub(crate) const ENV_TUNNEL_ID: &str = "TUNNEL_DESK_TUNNEL_ID";
 
 #[derive(Debug, PartialEq, Eq)]
 struct HelperEnvironment {
@@ -18,9 +20,6 @@ struct HelperEnvironment {
 
 impl HelperEnvironment {
     fn from_lookup(mut lookup: impl FnMut(&str) -> Option<String>) -> Option<Self> {
-        if lookup(ENV_HELPER_MODE)?.as_str() != "1" {
-            return None;
-        }
         let pipe_name = lookup(ENV_PIPE_NAME)?;
         let session_id = lookup(ENV_SESSION_ID)?.parse().ok()?;
         let capability_token = lookup(ENV_CAPABILITY_TOKEN)?;
@@ -194,7 +193,6 @@ mod tests {
         let session_id = Uuid::new_v4();
         let tunnel_id = Uuid::new_v4();
         let complete = HashMap::from([
-            (ENV_HELPER_MODE, "1".to_string()),
             (ENV_PIPE_NAME, r"\\.\pipe\tunnel-desk-test".to_string()),
             (ENV_SESSION_ID, session_id.to_string()),
             (ENV_CAPABILITY_TOKEN, "random-token".to_string()),
@@ -204,7 +202,6 @@ mod tests {
         assert!(HelperEnvironment::from_lookup(|key| complete.get(key).cloned()).is_some());
 
         for missing in [
-            ENV_HELPER_MODE,
             ENV_PIPE_NAME,
             ENV_SESSION_ID,
             ENV_CAPABILITY_TOKEN,

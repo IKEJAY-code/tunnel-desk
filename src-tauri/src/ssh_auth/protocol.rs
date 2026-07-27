@@ -76,13 +76,7 @@ pub(crate) fn write_request(writer: &mut impl Write, request: &AskpassRequest) -
     writer.write_all(&encode_request_line(request)?)
 }
 
-pub(crate) fn write_response(
-    writer: &mut impl Write,
-    response: &AskpassResponse,
-) -> io::Result<()> {
-    writer.write_all(&encode_response_line(response)?)
-}
-
+#[cfg(test)]
 pub(crate) fn read_request(reader: &mut impl Read) -> io::Result<AskpassRequest> {
     let request: AskpassRequest = decode_json_line(reader, MAX_REQUEST_LINE_BYTES)?;
     if request.prompt.len() > MAX_PROMPT_BYTES {

@@ -8,7 +8,10 @@ pub(crate) type SecurePipeServer = tokio::net::windows::named_pipe::NamedPipeSer
 pub(crate) struct SecurePipeServer;
 
 #[cfg(windows)]
-pub(crate) fn create_secure_server(pipe_name: &str) -> io::Result<SecurePipeServer> {
+pub(crate) fn create_secure_server(
+    pipe_name: &str,
+    first_instance: bool,
+) -> io::Result<SecurePipeServer> {
     use std::ffi::c_void;
     use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 
@@ -20,7 +23,7 @@ pub(crate) fn create_secure_server(pipe_name: &str) -> io::Result<SecurePipeServ
     };
     unsafe {
         tokio::net::windows::named_pipe::ServerOptions::new()
-            .first_pipe_instance(true)
+            .first_pipe_instance(first_instance)
             .reject_remote_clients(true)
             .create_with_security_attributes_raw(
                 pipe_name,
@@ -30,7 +33,10 @@ pub(crate) fn create_secure_server(pipe_name: &str) -> io::Result<SecurePipeServ
 }
 
 #[cfg(not(windows))]
-pub(crate) fn create_secure_server(_pipe_name: &str) -> io::Result<SecurePipeServer> {
+pub(crate) fn create_secure_server(
+    _pipe_name: &str,
+    _first_instance: bool,
+) -> io::Result<SecurePipeServer> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "SSH AskPass named pipes require Windows",
@@ -187,7 +193,7 @@ mod tests {
     #[tokio::test]
     async fn current_user_can_exchange_a_bounded_message_over_the_secure_pipe() {
         let pipe_name = format!(r"\\.\pipe\tunnel-desk-test-{}", Uuid::new_v4());
-        let mut server = create_secure_server(&pipe_name).unwrap();
+        let mut server = create_secure_server(&pipe_name, true).unwrap();
         let request = AskpassRequest {
             session_id: Uuid::new_v4(),
             capability_token: "capability".into(),
