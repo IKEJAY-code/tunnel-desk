@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
   AppSnapshot,
+  AuthRequest,
   LogEntry,
   PortTestResult,
   RemotePortTestResult,
@@ -42,5 +43,18 @@ export const api = {
     invoke<void>("clear_tunnel_logs", { tunnelId }),
   exportLogs: (tunnelId: string) =>
     invoke<string>("export_tunnel_logs", { tunnelId }),
+  pendingSshAuth: () => invoke<AuthRequest[]>("get_pending_ssh_auth_requests"),
+  respondSshAuth: (
+    requestId: string,
+    response: string,
+    rememberForSession: boolean,
+  ) =>
+    invoke<void>("respond_ssh_auth", {
+      requestId,
+      response,
+      rememberForSession,
+    }),
+  cancelSshAuth: (requestId: string) =>
+    invoke<void>("cancel_ssh_auth", { requestId }),
   quit: (confirmed: boolean) => invoke<void>("quit_app", { confirmed }),
 };

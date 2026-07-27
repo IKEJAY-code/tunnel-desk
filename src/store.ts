@@ -5,6 +5,7 @@ import i18n from "./i18n";
 import type {
   AppSettings,
   AppSnapshot,
+  AuthRequest,
   CommandError,
   SshHost,
   TunnelConfig,
@@ -28,6 +29,7 @@ interface StoreState {
   logTunnelId: string | null;
   confirmDeleteId: string | null;
   confirmQuit: boolean;
+  authRequests: AuthRequest[];
   toasts: ToastMessage[];
   initialize: () => Promise<void>;
   setView: (view: ViewName) => void;
@@ -44,6 +46,12 @@ interface StoreState {
   startAll: () => Promise<void>;
   stopAll: () => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
+  respondSshAuth: (
+    requestId: string,
+    response: string,
+    rememberForSession: boolean,
+  ) => Promise<void>;
+  cancelSshAuth: (requestId: string) => Promise<void>;
   pushToast: (message: Omit<ToastMessage, "id">) => void;
   dismissToast: (id: string) => void;
   setConfirmQuit: (open: boolean) => void;
@@ -51,6 +59,7 @@ interface StoreState {
 
 let listeners: UnlistenFn[] = [];
 let initialization: Promise<void> | null = null;
+const resolvedAuthRequestIds = new Set<string>();
 
 function runtimeUpdate(
   snapshot: AppSnapshot,
@@ -67,6 +76,26 @@ function runtimeUpdate(
         )
       : [...snapshot.runtimes, runtime],
   };
+}
+
+function mergeAuthRequests(
+  current: AuthRequest[],
+  incoming: AuthRequest[],
+): AuthRequest[] {
+  const requests = new Map(
+    current
+      .filter((request) => !resolvedAuthRequestIds.has(request.id))
+      .map((request) => [request.id, request]),
+  );
+  for (const request of incoming) {
+    if (!resolvedAuthRequestIds.has(request.id)) {
+      requests.set(request.id, request);
+    }
+  }
+  return [...requests.values()].sort(
+    (left, right) =>
+      left.sequence - right.sequence || left.id.localeCompare(right.id),
+  );
 }
 
 function messageFromError(error: unknown): string {
@@ -100,6 +129,7 @@ export const useAppStore = create<StoreState>((set, get) => ({
   logTunnelId: null,
   confirmDeleteId: null,
   confirmQuit: false,
+  authRequests: [],
   toasts: [],
 
   initialize: async () => {
@@ -107,7 +137,6 @@ export const useAppStore = create<StoreState>((set, get) => ({
     initialization = (async () => {
       try {
         const snapshot = await api.snapshot();
-        set({ snapshot, loading: false });
         listeners = await Promise.all([
           listen<TunnelRuntime>("tunnel://state", ({ payload }) => {
             set((state) => ({
@@ -124,7 +153,29 @@ export const useAppStore = create<StoreState>((set, get) => ({
             }));
           }),
           listen("app://confirm-quit", () => set({ confirmQuit: true })),
+          listen<AuthRequest>("ssh-auth://requested", ({ payload }) => {
+            set((state) => ({
+              authRequests: mergeAuthRequests(state.authRequests, [payload]),
+            }));
+          }),
+          listen<string>("ssh-auth://resolved", ({ payload }) => {
+            resolvedAuthRequestIds.add(payload);
+            set((state) => ({
+              authRequests: state.authRequests.filter(
+                (request) => request.id !== payload,
+              ),
+            }));
+          }),
         ]);
+        const pendingAuthRequests = await api.pendingSshAuth();
+        set((state) => ({
+          snapshot,
+          loading: false,
+          authRequests: mergeAuthRequests(
+            state.authRequests,
+            pendingAuthRequests,
+          ),
+        }));
       } catch (error) {
         set({ loading: false });
         get().pushToast({
@@ -278,6 +329,14 @@ export const useAppStore = create<StoreState>((set, get) => ({
     }));
   },
 
+  respondSshAuth: async (requestId, response, rememberForSession) => {
+    await api.respondSshAuth(requestId, response, rememberForSession);
+  },
+
+  cancelSshAuth: async (requestId) => {
+    await api.cancelSshAuth(requestId);
+  },
+
   pushToast: (message) => {
     const toast = { ...message, id: crypto.randomUUID() };
     set((state) => ({ toasts: [...state.toasts, toast] }));
@@ -293,6 +352,7 @@ export function cleanupStoreListeners(): void {
   for (const unlisten of listeners) unlisten();
   listeners = [];
   initialization = null;
+  resolvedAuthRequestIds.clear();
 }
 
 export { messageFromError };
