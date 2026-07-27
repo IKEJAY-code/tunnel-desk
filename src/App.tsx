@@ -5,6 +5,7 @@ import { Dialog } from "./components/Dialog";
 import { Header } from "./components/Header";
 import { PageErrorBoundary } from "./components/PageErrorBoundary";
 import { Sidebar } from "./components/Sidebar";
+import { SshAuthDialog } from "./components/SshAuthDialog";
 import { Toasts } from "./components/Toasts";
 import { TunnelEditor } from "./components/TunnelEditor";
 import { HostsPage } from "./pages/HostsPage";
@@ -117,6 +118,7 @@ function App() {
         </div>
       </main>
       {editor && <TunnelEditor tunnel={editor} onClose={closeEditor} />}
+      <SshAuthDialog />
       <Dialog
         open={Boolean(confirmDeleteId)}
         title={t("tunnel.deleteTitle")}

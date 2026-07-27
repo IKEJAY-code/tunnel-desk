@@ -506,6 +506,7 @@ textarea:focus-visible {
 }
 
 .state-connecting .card-accent,
+.state-awaitingAuthentication .card-accent,
 .state-validating .card-accent {
   background: var(--blue);
   animation: accent-breathe 1.6s ease-in-out infinite;
@@ -584,6 +585,7 @@ textarea:focus-visible {
 }
 
 .status-connecting i,
+.status-awaitingAuthentication i,
 .status-validating i {
   background: var(--blue);
   animation: orb-pulse 1.2s ease-in-out infinite;
@@ -645,6 +647,7 @@ textarea:focus-visible {
 }
 
 .label-connecting,
+.label-awaitingAuthentication,
 .label-validating {
   color: var(--blue);
   background: var(--blue-soft);
@@ -1541,6 +1544,119 @@ textarea:focus-visible {
   justify-content: flex-end;
   gap: 8px;
   margin-top: 20px;
+}
+
+.ssh-auth {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.ssh-auth-tunnel {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 10px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--blue);
+  background: var(--blue-soft);
+}
+
+.ssh-auth-tunnel > div {
+  min-width: 0;
+}
+
+.ssh-auth-tunnel strong,
+.ssh-auth-tunnel small {
+  display: block;
+}
+
+.ssh-auth-tunnel strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ssh-auth-tunnel small {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 8px;
+}
+
+.ssh-auth-tunnel > span {
+  margin-left: auto;
+  color: var(--text-2);
+  font-size: 8px;
+  white-space: nowrap;
+}
+
+.ssh-auth-prompt {
+  max-height: 150px;
+  margin: 0;
+  padding: 11px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  color: var(--text-2);
+  background: var(--surface-soft);
+  font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  font-size: 9px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.ssh-auth-form {
+  display: grid;
+  gap: 12px;
+}
+
+.ssh-auth-remember {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.ssh-auth-remember input {
+  margin-top: 2px;
+  accent-color: var(--accent);
+}
+
+.ssh-auth-remember strong,
+.ssh-auth-remember small {
+  display: block;
+}
+
+.ssh-auth-remember strong {
+  color: var(--text);
+  font-size: 9px;
+}
+
+.ssh-auth-remember small {
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: 8px;
+  line-height: 1.45;
+}
+
+.ssh-auth-form .dialog-actions {
+  margin-top: 2px;
+}
+
+.ssh-auth-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.metric-auth-waiting {
+  color: var(--blue);
 }
 
 .log-toolbar {

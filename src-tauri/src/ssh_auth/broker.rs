@@ -198,7 +198,7 @@ impl AuthBroker {
                 "SSH authentication response exceeds 4 KiB".into(),
             ));
         }
-        let (pending, wire_response, activity, still_waiting) = {
+        let (pending, wire_response, activity, still_waiting, rejected_host_key) = {
             let mut runtime = self.runtime();
             let pending = remove_pending(&mut runtime, request_id)?;
             let activity = runtime
@@ -235,11 +235,21 @@ impl AuthBroker {
                 .pending
                 .values()
                 .any(|other| other.session_id == pending.session_id);
-            (pending, wire_response, activity, still_waiting)
+            let rejected_host_key =
+                matches!(&wire_response, AskpassResponse::Confirm { accepted: false });
+            (
+                pending,
+                wire_response,
+                activity,
+                still_waiting,
+                rejected_host_key,
+            )
         };
         let _ = pending.responder.send(wire_response);
         if let Some(activity) = activity {
-            if still_waiting {
+            if rejected_host_key {
+                let _ = activity.send(AuthActivity::Cancelled);
+            } else if still_waiting {
                 let _ = activity.send(AuthActivity::Waiting);
             } else {
                 let _ = activity.send(AuthActivity::Answered);
@@ -651,5 +661,32 @@ mod tests {
             broker.pending_requests().await,
             vec![request_b.public.clone()]
         );
+    }
+
+    #[tokio::test]
+    async fn rejecting_a_host_key_cancels_the_attempt_instead_of_retrying() {
+        let broker = AuthBroker::new_for_test();
+        let attempt = broker.begin_attempt(Uuid::new_v4(), "demo".into()).unwrap();
+        let mut activity = attempt.subscribe_activity();
+        let request = attempt
+            .inject_prompt(
+                10,
+                "The authenticity of host cannot be established.",
+                Some("confirm"),
+            )
+            .await
+            .unwrap();
+
+        broker
+            .respond(request.public.id, "false".into(), false)
+            .await
+            .unwrap();
+        activity.changed().await.unwrap();
+
+        assert_eq!(*activity.borrow(), AuthActivity::Cancelled);
+        assert!(matches!(
+            request.response.await.unwrap(),
+            AskpassResponse::Confirm { accepted: false }
+        ));
     }
 }

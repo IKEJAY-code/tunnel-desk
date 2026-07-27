@@ -1,4 +1,11 @@
-import { AlertTriangle, CircleStop, Play, Plus, RefreshCw } from "lucide-react";
+import {
+  AlertTriangle,
+  CircleStop,
+  KeyRound,
+  Play,
+  Plus,
+  RefreshCw,
+} from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../store";
 import { createTunnelDraft } from "../types";
@@ -19,6 +26,9 @@ export function Header() {
   ).length;
   const issues = snapshot.runtimes.filter(
     (runtime) => runtime.state === "failed",
+  ).length;
+  const awaitingAuthentication = snapshot.runtimes.filter(
+    (runtime) => runtime.state === "awaitingAuthentication",
   ).length;
 
   const run = async (operation: () => Promise<void>, action: string) => {
@@ -54,6 +64,15 @@ export function Header() {
             <small>{t("header.issues")}</small>
           </div>
         </div>
+        {awaitingAuthentication > 0 && (
+          <div className="metric metric-auth-waiting">
+            <KeyRound size={15} />
+            <div>
+              <b>{awaitingAuthentication}</b>
+              <small>{t("auth.waiting")}</small>
+            </div>
+          </div>
+        )}
         <button
           className="config-health"
           onClick={() => void run(refreshHosts, t("common.refresh"))}
