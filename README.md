@@ -4,7 +4,12 @@ Tunnel Desk 是一款面向 Windows 的 SSH Remote Forward 桌面管理器。它
 `%USERPROFILE%\.ssh\config`，用独立、无终端窗口的 `ssh.exe` 子进程维护多条
 远程端口转发，并提供状态检测、自动重连、端口测试、日志、托盘和中英文界面。
 
-> 当前版本：`0.1.1`
+> 当前版本：[v0.1.2](https://github.com/IKEJAY-code/tunnel-desk/releases/tag/v0.1.2)
+
+## 下载安装
+
+- [下载最新版本](https://github.com/IKEJAY-code/tunnel-desk/releases/latest)
+- [查看全部版本](https://github.com/IKEJAY-code/tunnel-desk/releases)
 
 ## 功能
 
